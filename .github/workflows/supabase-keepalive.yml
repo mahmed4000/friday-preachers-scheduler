@@ -1,0 +1,48 @@
+# يمنع مشروع Supabase المجاني من التوقف التلقائي (بيتوقف بعد 7 أيام من غير نشاط).
+# كل يومين بيعمل طلب حقيقي على قاعدة البيانات (دالة portal_get بكود وهمي، بترجع null)
+# فـ Supabase يحسبه نشاط. تقدر تشغّله يدويًا من تبويب Actions > Supabase keep-alive > Run workflow.
+name: Supabase keep-alive
+
+on:
+  schedule:
+    - cron: '17 6 */2 * *' # كل يومين الساعة 6:17 الصبح UTC
+  workflow_dispatch:
+
+permissions:
+  actions: write # علشان خطوة "خلّي المهمة شغالة" تحت
+  contents: read
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      # القيم الافتراضية هي نفس العنوان والمفتاح العام اللي في الكود (src/data/supabaseRepo.ts).
+      # لو غيّرت المفتاح بعدين، حط الجديد في Secrets باسم SUPABASE_URL و SUPABASE_ANON_KEY.
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL || 'https://tctaqmtvypibxsaehawf.supabase.co' }}
+      SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InRjdGFxbXR2eXBpYnhzYWVoYXdmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTEwNjUyNDAsImV4cCI6MjEwNjY0MTI0MH0.LKXvP_kpWNiVmMZK9zWdJev43a489IPtffNqbldnFlg' }}
+    steps:
+      - name: Ping the database
+        run: |
+          for attempt in 1 2 3; do
+            code=$(curl -sS -o body.txt -w '%{http_code}' --max-time 30 \
+              -X POST "$SUPABASE_URL/rest/v1/rpc/portal_get" \
+              -H "apikey: $SUPABASE_ANON_KEY" \
+              -H "Authorization: Bearer $SUPABASE_ANON_KEY" \
+              -H 'Content-Type: application/json' \
+              -d '{"p_token":"00000000-0000-0000-0000-000000000000"}') || code=000
+            echo "Attempt $attempt: HTTP $code"; cat body.txt 2>/dev/null; echo
+            if [ "$code" = "200" ]; then exit 0; fi
+            sleep 20
+          done
+          echo "::error::Supabase did not answer 200. If the project is already paused, restore it from the Supabase dashboard."
+          exit 1
+
+      # GitHub بيوقف المهام المجدولة لو المستودع فضل 60 يوم من غير أي تعديل.
+      # الخطوة دي بتعيد تفعيل المهمة كل مرة علشان متتوقفش.
+      - name: Keep this workflow enabled
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/supabase-keepalive.yml/enable"
